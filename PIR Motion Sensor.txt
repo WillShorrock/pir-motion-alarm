@@ -1,0 +1,212 @@
+// Pin Assignments
+const int pirPin = 4;
+const int buzzerPin = 3;
+const int motorPin = 7;
+const int redLedPin = 11;
+const int greenLedPin = 10;
+const int blueLedPin = 9;
+const int buttonPin = 2;
+
+enum SystemState { ARMED, DISARMED };
+SystemState systemState = ARMED;
+
+bool lastButtonState = HIGH;
+bool motionActive = false;
+unsigned long motionStartTime = 0;
+unsigned long lastButtonPressTime = 0;
+int buttonPressCount = 0;
+bool alarmStateChanged = false; // Flag to track state changes
+
+// Function declarations
+void setLEDs(bool red, bool green, bool blue);
+void blinkLED(int pin, int interval);
+void activateAlarm();
+void deactivateAlarm();
+void checkSerialInput();
+void handleButton();
+void motorTest();
+
+void setup() {
+  pinMode(pirPin, INPUT);
+  pinMode(buzzerPin, OUTPUT);
+  pinMode(motorPin, OUTPUT);
+  pinMode(redLedPin, OUTPUT);
+  pinMode(greenLedPin, OUTPUT);
+  pinMode(blueLedPin, OUTPUT);
+  pinMode(buttonPin, INPUT_PULLUP);
+
+  Serial.begin(9600);
+
+  // LED startup test (for common anode: LOW = ON)
+  digitalWrite(redLedPin, LOW); delay(300); digitalWrite(redLedPin, HIGH);
+  digitalWrite(greenLedPin, LOW); delay(300); digitalWrite(greenLedPin, HIGH);
+  digitalWrite(blueLedPin, LOW); delay(300); digitalWrite(blueLedPin, HIGH);
+
+  // Test motor on startup to verify connections
+  Serial.println("Testing motor...");
+  motorTest();
+
+  delay(2000); // PIR stabilization delay
+
+  Serial.println("System ARMED and ready.");
+  Serial.println("Commands: 'r' to reset system, 'd' to deactivate alarm");
+
+  lastButtonState = digitalRead(buttonPin); // Prevent misfire on startup
+  setLEDs(true, false, false); // Red = ARMED
+  alarmStateChanged = true; // Initial state
+}
+
+void loop() {
+  handleButton();
+  checkSerialInput();
+
+  int pirState = digitalRead(pirPin);
+
+  if (systemState == ARMED) {
+    if (!motionActive && pirState == HIGH) {
+      Serial.println("🚨 Motion detected!");
+      motionActive = true;
+      motionStartTime = millis();
+      activateAlarm();
+      alarmStateChanged = true;
+    }
+
+    if (motionActive) {
+      // Flash blue LED only during motion
+      if ((millis() / 300) % 2 == 0) {
+        setLEDs(false, false, true); // Blue ON only
+      } else {
+        setLEDs(false, false, false); // All OFF
+      }
+    } else {
+      // When armed but no motion, show red LED
+      setLEDs(true, false, false); // Red only
+    }
+
+  } else {
+    // When system is disarmed
+    if (motionActive) {
+      deactivateAlarm();
+      alarmStateChanged = true;
+    }
+    // When disarmed, show green LED
+    setLEDs(false, true, false); // Green = disarmed
+  }
+}
+
+void motorTest() {
+  // Test the motor for 2 seconds to verify circuit
+  digitalWrite(motorPin, HIGH);
+  delay(2000);
+  digitalWrite(motorPin, LOW);
+  Serial.println("Motor test complete.");
+}
+
+void handleButton() {
+  bool currentState = digitalRead(buttonPin);
+
+  if (lastButtonState == HIGH && currentState == LOW) {
+    unsigned long currentTime = millis();
+
+    if (currentTime - lastButtonPressTime < 1000) {
+      buttonPressCount++;
+
+      if (buttonPressCount >= 2) {
+        systemState = DISARMED;
+        if (motionActive) {
+          motionActive = false;
+          deactivateAlarm();
+        } else {
+          alarmStateChanged = true; // Only print message once
+          Serial.println("System DISARMED (double button press)");
+        }
+        buttonPressCount = 0;
+      }
+
+    } else {
+      buttonPressCount = 1;
+
+      if (systemState == DISARMED) {
+        systemState = ARMED;
+        Serial.println("System ARMED (button press)");
+      } else if (motionActive) {
+        motionActive = false;
+        deactivateAlarm();
+        alarmStateChanged = true;
+        Serial.println("System reset (button press)");
+      }
+    }
+
+    lastButtonPressTime = currentTime;
+    delay(50); // debounce
+  }
+
+  lastButtonState = currentState;
+}
+
+void activateAlarm() {
+  tone(buzzerPin, 2000);          // Activate buzzer
+  digitalWrite(motorPin, HIGH);   // Turn on motor
+  Serial.println("Alarm activated! Motor and buzzer ON.");
+}
+
+void deactivateAlarm() {
+  if (alarmStateChanged) {
+    noTone(buzzerPin);
+    digitalWrite(motorPin, LOW);
+    Serial.println("Alarm deactivated. Motor and buzzer OFF.");
+    alarmStateChanged = false; // Reset the flag after printing message
+  } else {
+    // Just turn off devices without printing
+    noTone(buzzerPin);
+    digitalWrite(motorPin, LOW);
+  }
+}
+
+void setLEDs(bool red, bool green, bool blue) {
+  // Common anode RGB LED: LOW = ON, HIGH = OFF
+  digitalWrite(redLedPin, red ? LOW : HIGH);
+  digitalWrite(greenLedPin, green ? LOW : HIGH);
+  digitalWrite(blueLedPin, blue ? LOW : HIGH);
+}
+
+void blinkLED(int pin, int interval) {
+  if ((millis() / interval) % 2 == 0)
+    digitalWrite(pin, LOW);  // ON
+  else
+    digitalWrite(pin, HIGH); // OFF
+}
+
+void checkSerialInput() {
+  if (Serial.available()) {
+    char input = Serial.read();
+
+    if (input == 'r') {
+      if (systemState == DISARMED) {
+        systemState = ARMED;
+        motionActive = false;
+        Serial.println("System re-armed.");
+      } else {
+        motionActive = false;
+        alarmStateChanged = true; // Allow message to print once
+        deactivateAlarm();
+        Serial.println("System reset.");
+      }
+    }
+
+    else if (input == 'd') {
+      systemState = DISARMED;
+      if (motionActive) {
+        motionActive = false;
+        alarmStateChanged = true; // Allow status message to print
+        deactivateAlarm();
+      }
+      Serial.println("System DISARMED.");
+    }
+
+    else if (input == 'm') {
+      Serial.println("Testing motor...");
+      motorTest();
+    }
+  }
+}
